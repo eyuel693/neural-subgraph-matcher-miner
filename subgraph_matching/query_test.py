@@ -7,7 +7,7 @@ import networkx as nx
 import matplotlib.pyplot as plt
 import numpy as np
 from torch_geometric.utils import to_networkx, remove_self_loops
-from torch_geometric.data import Data
+from torch_geometric.data import Data, Batch
 from common import utils
 from subgraph_matching.alignment import gen_alignment_matrix
 from subgraph_matching.train import build_model
@@ -22,10 +22,6 @@ MAX_MARGIN_SCORE = 1e9
 def nx_to_pyg_with_weights(graph):
     """
     Convert NetworkX graph to PyTorch Geometric Data object with edge weights and node features.
-    Args:
-        graph: NetworkX graph
-    Returns:
-        Data: PyTorch Geometric Data object with edge_index, edge_weight, and node_feature
     """
     if graph.number_of_nodes() == 0:
         raise ValueError("Empty graph provided")
@@ -34,23 +30,16 @@ def nx_to_pyg_with_weights(graph):
     node_feature = torch.ones((graph.number_of_nodes(), 1), dtype=torch.float)
     edge_index, edge_weight = remove_self_loops(edge_index, edge_weight)
     data = Data(x=node_feature, edge_index=edge_index, edge_weight=edge_weight)
-    data.node_feature = node_feature  # Custom attribute for model
-    data.batch = torch.zeros(data.num_nodes, dtype=torch.long)  # Single graph
-    data.preprocessed = True  # Bypass feat_preprocess
+    data.node_feature = node_feature
+    data.batch = torch.zeros(data.num_nodes, dtype=torch.long)  # Revert to per-node batch for single graph
+    data.preprocessed = True
     print(f"Created Data with attributes: {data.keys}, edge_weight shape: {data.edge_weight.shape}, node_feature shape: {data.node_feature.shape}")
     return data
 
 def query_subgraph(args, model, query_graph, target_graph):
     """
     Check if query_graph is a subgraph of target_graph.
-    Args:
-        args: Commandline arguments (from config.py)
-        model: Trained NeuroMatch model
-        query_graph: NetworkX or PyG graph
-        target_graph: NetworkX or PyG graph
-    Returns:
-        bool: True if query_graph is a subgraph, False otherwise
-        numpy.ndarray: Alignment matrix for visualization
+    Returns: bool, numpy.ndarray
     """
     model.eval()
     if isinstance(query_graph, Data):
@@ -65,7 +54,7 @@ def query_subgraph(args, model, query_graph, target_graph):
         is_match = mat.max() > threshold
         return is_match, mat
     except Exception as e:
-        print(f"Error in gen_alignment_matrix: {e}. Using separate graph evaluation...")
+        print(f"Error in gen_alignment_matrix: {str(e)}. Using separate graph evaluation...")
         query_pyg = nx_to_pyg_with_weights(query_graph)
         target_pyg = nx_to_pyg_with_weights(target_graph)
         query_pyg.node_feature = query_pyg.x
@@ -80,14 +69,17 @@ def query_subgraph(args, model, query_graph, target_graph):
             with torch.no_grad():
                 query_pyg = query_pyg.to(utils.get_device())
                 target_pyg = target_pyg.to(utils.get_device())
+                # Pass individual graphs without batching, as per-node batch is set
                 emb_query = model.emb_model(query_pyg)
                 emb_target = model.emb_model(target_pyg)
-                # Simplified alignment using cosine similarity
+                print(f"emb_query shape: {emb_query.shape}, emb_target shape: {emb_target.shape}")
+                # Cosine similarity for alignment
                 emb_query = emb_query / emb_query.norm(dim=1, keepdim=True)
                 emb_target = emb_target / emb_target.norm(dim=1, keepdim=True)
                 mat = torch.matmul(emb_query, emb_target.t()).cpu().numpy()
+                print(f"Alignment matrix shape: {mat.shape}, max value: {mat.max()}")
         except Exception as e:
-            print(f"Error in model evaluation: {e}. Returning dummy output.")
+            print(f"Error in model evaluation: {str(e)}. Returning dummy output.")
             mat = np.zeros((len(query_graph), len(target_graph)))
         
         threshold = getattr(args, 'threshold', 0.5)
@@ -97,11 +89,6 @@ def query_subgraph(args, model, query_graph, target_graph):
 def visualize(query_graph, target_graph, is_match, alignment_matrix=None):
     """
     Visualize target and query graphs with match result, highlighting matched nodes.
-    Args:
-        query_graph: NetworkX graph
-        target_graph: NetworkX graph
-        is_match: bool, True if query is a subgraph
-        alignment_matrix: numpy.ndarray, alignment scores (optional)
     """
     os.makedirs("plots", exist_ok=True)
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(12, 5))
@@ -114,15 +101,12 @@ def visualize(query_graph, target_graph, is_match, alignment_matrix=None):
         query_graph = to_networkx(query_graph)
     
     target_colors = ['lightblue'] * target_graph.number_of_nodes()
+    query_colors = ['lightgreen' if is_match else 'lightcoral'] * query_graph.number_of_nodes()
     if is_match and alignment_matrix is not None:
         max_idx = np.unravel_index(np.argmax(alignment_matrix), alignment_matrix.shape)
         query_node, target_node = max_idx
         target_colors[target_node] = 'yellow'
-        # Optional: Color query node
-        query_colors = ['lightgreen' if is_match else 'lightcoral'] * query_graph.number_of_nodes()
         query_colors[query_node] = 'yellow'
-    else:
-        query_colors = ['lightgreen' if is_match else 'lightcoral'] * query_graph.number_of_nodes()
     
     nx.draw(target_graph, ax=ax1, with_labels=True, node_color=target_colors, 
             edge_color='gray', node_size=500, font_size=10)
