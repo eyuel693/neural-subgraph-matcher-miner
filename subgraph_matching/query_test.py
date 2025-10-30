@@ -245,7 +245,7 @@ def main():
             query = pickle.load(f)
     else:
         query = nx.Graph()
-        query.add_edges_from([(0, 1), (1, 2), (2, 0)])  # 3-node triangle
+        query.add_edges_from([(0, 3), (1, 5), (2, 6)])  # 3-node triangle
     if args.target_path:
         with open(args.target_path, "rb") as f:
             import pickle
